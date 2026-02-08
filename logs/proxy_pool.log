@@ -1,0 +1,34 @@
+2026/02/08 23:04:35.182992 db=/Users/xxxov777/xxxov777/test/db/proxy_pool.db listen=127.0.0.1:7890 mode=serve fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:04:35.183093 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:04:37.500671 fetch unchanged: hash=f4496f49f7e6c8ce71366dd17e55a343c50179e9b7f8048c9ecc5d2fa22e2973
+2026/02/08 23:04:37.514779 db proxies=2166 checked=1022 status=map[alive:909 new:1257]
+2026/02/08 23:04:37.514843 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:04:37.515016 proxy listening on 127.0.0.1:7890
+2026/02/08 23:04:38.508839 fetch unchanged: hash=f4496f49f7e6c8ce71366dd17e55a343c50179e9b7f8048c9ecc5d2fa22e2973
+2026/02/08 23:13:57.831317 db proxies=572 checked=572 status=map[alive:458 new:112 stable:2]
+2026/02/08 23:25:46.544894 db proxies=422 checked=422 status=map[alive:330 new:86 stable:6]
+2026/02/08 23:35:23.722733 db proxies=99 checked=99 status=map[alive:14 new:80 stable:5]
+2026/02/08 23:53:37.602957 db=/Users/xxxov777/xxxov777/test/db/proxy_pool.db listen=127.0.0.1:7890 mode=oneshot fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:53:37.603244 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:53:51.610501 fetch once: Get "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json": dial tcp: lookup raw.githubusercontent.com: no such host
+2026/02/08 23:53:51.644248 db proxies=0 checked=0 status=map[]
+2026/02/08 23:53:51.692961 db proxies=0 checked=0 status=map[]
+2026/02/08 23:54:02.790061 db=/Users/xxxov777/xxxov777/test/db/proxy_pool.db listen=127.0.0.1:7890 mode=oneshot fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:54:02.790176 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:54:16.796948 fetch once: Get "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json": dial tcp: lookup raw.githubusercontent.com: no such host
+2026/02/08 23:54:16.829393 db proxies=0 checked=0 status=map[]
+2026/02/08 23:54:16.882672 db proxies=0 checked=0 status=map[]
+2026/02/08 23:54:28.142236 db=/Users/xxxov777/xxxov777/test/db/proxy_pool.db listen=127.0.0.1:7890 mode=oneshot fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:54:28.142539 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:54:42.149737 fetch once: Get "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json": dial tcp: lookup raw.githubusercontent.com: no such host
+2026/02/08 23:54:42.185508 db proxies=0 checked=0 status=map[]
+2026/02/08 23:54:42.235385 db proxies=0 checked=0 status=map[]
+2026/02/08 23:57:23.689926 db=/Users/xxxov777/xxxov777/test/db/proxy_pool.db listen=127.0.0.1:7890 mode=serve fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:57:23.690217 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:59:20.103063 db=/Users/xxxov777/xxxov777/jiud11/db/proxy_pool.db listen=127.0.0.1:7890 mode=serve fetch_url=https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:59:20.103312 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:59:36.670391 fetch import: inserted=34 total=1996
+2026/02/08 23:59:36.683748 db proxies=1996 checked=0 status=map[new:1996]
+2026/02/08 23:59:36.683806 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
+2026/02/08 23:59:36.683873 proxy listening on 127.0.0.1:7890
+2026/02/08 23:59:37.011795 fetch unchanged: hash=b0a10468e9023b45a65b9487cfa4b7f621688d0d9049a6dde5a53aeb98fdf33c

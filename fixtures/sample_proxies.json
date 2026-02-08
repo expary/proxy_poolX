@@ -1,0 +1,6 @@
+[
+  { "ip": "203.0.113.10", "port": 8080, "type": "http", "country": "US" },
+  { "ip": "198.51.100.5", "port": 1080, "type": "socks5", "country": "JP" },
+  { "ip": "192.0.2.25", "port": 3128, "type": "http", "country": "DE" }
+]
+

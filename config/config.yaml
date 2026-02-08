@@ -1,0 +1,36 @@
+database:
+  path: "db/proxy_pool.db"
+
+log:
+  path: "logs/proxy_pool.log"
+
+auth:
+  username: "user"
+  password: "pass123"
+
+proxy:
+  listen: "127.0.0.1:7890"
+  retry_on_failure: true
+  max_attempts: 3
+
+fetcher:
+  url: "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json"
+  interval_minutes: 60
+  timeout_seconds: 20
+  max_retries: 3
+
+health:
+  # If you only need connectivity (fast) to Google IP, use:
+  # curl -v -k https://216.58.200.174/generate_204
+  check_url: "https://216.58.200.174/generate_204"
+  # "tcp" only checks that the proxy can open a TCP tunnel (CONNECT/SOCKS5) to the target.
+  # "http" performs an HTTP request (stricter).
+  check_mode: "tcp"
+  interval_minutes: 10
+  timeout_seconds: 100
+  concurrency: 100
+  max_allowed_latency_seconds: 6
+  insecure_skip_verify: true
+
+rules:
+  path: "rules/rules.yaml"

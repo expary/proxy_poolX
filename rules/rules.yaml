@@ -1,0 +1,16 @@
+rules:
+  - match:
+      domain: "216.58.200.174"
+    strategy: "low_latency"
+
+  - match:
+      domain: "google.com"
+    strategy: "low_latency"
+
+  - match:
+      domain: "telegram.org"
+    proxy_type: "socks5"
+
+  - match:
+      domain: "example.cn"
+    action: "direct"

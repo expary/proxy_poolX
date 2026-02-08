@@ -1,0 +1,48 @@
+# proxy_pool (Go)
+
+本项目实现一个本地代理池系统：
+
+- 每小时从 GitHub 拉取代理 JSON 并入库（SQLite）
+- 异步健康检测（并发可控）+ 打分 + 连续失败自动物理删除
+- 单端口本地代理入口：`127.0.0.1:7890`（HTTP Proxy + SOCKS5）
+- 用户名/密码认证（HTTP Basic / SOCKS5 User+Pass）
+- 代理池轮播（按 score 加权随机）+ 简单域名规则（low_latency / proxy_type / direct）
+
+## 运行
+
+1. 修改 `config/config.yaml`（用户名密码、监听端口、拉取 URL、检测参数）
+2. 修改 `rules/rules.yaml`（可选）
+3. 启动：
+
+```bash
+go run ./cmd/proxy_pool -config config/config.yaml
+```
+
+浏览器/程序配置代理：
+
+- HTTP Proxy：`127.0.0.1:7890`（带 Basic Auth）
+- SOCKS5：`127.0.0.1:7890`（用户名/密码）
+
+日志默认写入 `logs/proxy_pool.log`（可在 `config/config.yaml` 的 `log.path` 修改）。
+
+## 常用模式
+
+- 只跑一次（拉取→入库→健康检查→退出）：`go run ./cmd/proxy_pool -mode oneshot`
+- 只维护代理池（不启动本地端口）：`go run ./cmd/proxy_pool -mode pool`
+
+## 健康检测与剔除
+
+- 慢节点阈值：默认 `> 6s` 会被物理删除，可在 `config/config.yaml` 的 `health.max_allowed_latency_seconds` 调整；设为 `0` 可关闭慢节点删除（见 `pool/scorer.go` 的 `MaxAllowedLatency`）
+- 建议把 `health.timeout_seconds` 设为 `>= 10`，否则超时会先走失败计数（满 3 次才删除）
+- `health.check_mode: "tcp"` 只测代理能否建立 TCP 隧道（HTTP CONNECT / SOCKS5 CONNECT），速度快且不会受 HTTPS 证书影响
+- `health.check_mode: "http"` 会发起真实 HTTP 请求（更严格）；当检测 URL 是 `https://<IP>/...`（例如 Google IP）时，通常需要开启 `health.insecure_skip_verify: true`
+
+## 离线/受限环境
+
+如果不能访问 GitHub raw，可以把 `fetcher.url` 改成本地文件路径，例如：
+
+- `fetcher.url: "fixtures/sample_proxies.json"` 或 `fetcher.url: "file://fixtures/sample_proxies.json"`
+
+## 规则说明
+
+`rules/rules.yaml` 里的 `match.domain` 支持精确域名和后缀匹配（例如 `google.com` 会匹配 `www.google.com`），也支持通配 `*` 作为兜底规则（建议放在最后）。
