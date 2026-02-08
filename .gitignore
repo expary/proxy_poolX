@@ -1,0 +1,24 @@
+# Runtime / generated files
+logs/
+*.log
+db/*.db*
+*.db
+*.db-shm
+*.db-wal
+
+# OS / editor / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# Go build artifacts
+*.exe
+*.test
+*.out
+bin/
+

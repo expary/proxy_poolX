@@ -32,3 +32,5 @@
 2026/02/08 23:59:36.683806 fetch start: https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json
 2026/02/08 23:59:36.683873 proxy listening on 127.0.0.1:7890
 2026/02/08 23:59:37.011795 fetch unchanged: hash=b0a10468e9023b45a65b9487cfa4b7f621688d0d9049a6dde5a53aeb98fdf33c
+2026/02/09 00:07:51.814990 db proxies=1328 checked=1328 status=map[alive:1328]
+2026/02/09 00:19:44.120581 db proxies=1271 checked=1271 status=map[alive:1271]
