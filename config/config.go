@@ -32,9 +32,11 @@ type AuthConfig struct {
 }
 
 type ProxyConfig struct {
-	Listen         string `yaml:"listen" json:"listen"`
-	MaxAttempts    int    `yaml:"max_attempts" json:"max_attempts"`
-	RetryOnFailure bool   `yaml:"retry_on_failure" json:"retry_on_failure"`
+	Listen                   string `yaml:"listen" json:"listen"`
+	MaxAttempts              int    `yaml:"max_attempts" json:"max_attempts"`
+	RetryOnFailure           bool   `yaml:"retry_on_failure" json:"retry_on_failure"`
+	MinReuseIntervalSeconds  int    `yaml:"min_reuse_interval_seconds" json:"min_reuse_interval_seconds"`
+	MaxTunnelDurationSeconds int    `yaml:"max_tunnel_duration_seconds" json:"max_tunnel_duration_seconds"`
 }
 
 type FetcherConfig struct {
@@ -86,6 +88,12 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Proxy.MaxAttempts <= 0 {
 		cfg.Proxy.MaxAttempts = 3
+	}
+	if cfg.Proxy.MinReuseIntervalSeconds < 0 {
+		cfg.Proxy.MinReuseIntervalSeconds = 0
+	}
+	if cfg.Proxy.MaxTunnelDurationSeconds < 0 {
+		cfg.Proxy.MaxTunnelDurationSeconds = 0
 	}
 	if cfg.Fetcher.IntervalMinutes <= 0 {
 		cfg.Fetcher.IntervalMinutes = 60

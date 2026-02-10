@@ -12,11 +12,26 @@ import (
 )
 
 type Manager struct {
-	store  *db.Store
-	scorer Scorer
-	rnd    *rand.Rand
-	rndMu  sync.Mutex
+	store            *db.Store
+	scorer           Scorer
+	rnd              *rand.Rand
+	rndMu            sync.Mutex
+	MinReuseInterval time.Duration
 }
+
+type UpdateResult struct {
+	Deleted      bool
+	DeleteReason string
+	FromStatus   string
+	ToStatus     string
+}
+
+const (
+	DeleteReasonLatency   = "latency"
+	DeleteReasonFailCount = "fail_count"
+	DeleteReasonScore     = "score"
+	DeleteReasonUnknown   = "unknown"
+)
 
 type SelectStrategy string
 
@@ -47,6 +62,8 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 	if m == nil || m.store == nil {
 		return db.Proxy{}, errors.New("pool manager not initialized")
 	}
+	now := time.Now()
+
 	f := db.ListFilter{
 		MinScore:  60,
 		ProxyType: opt.ProxyType,
@@ -67,30 +84,57 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 		stable = filterExcluded(stable, exclude)
 	}
 
+	aliveFresh := alive
+	stableFresh := stable
+	if m.MinReuseInterval > 0 {
+		cutoff := now.Add(-m.MinReuseInterval)
+		aliveFresh = filterNotUsedSince(alive, cutoff)
+		stableFresh = filterNotUsedSince(stable, cutoff)
+	}
+
 	switch opt.Strategy {
 	case StrategyLowLatency:
-		candidates := append(alive, stable...)
+		candidates := append(aliveFresh, stableFresh...)
+		candidates = filterLowLatency(candidates)
+		if len(candidates) == 0 {
+			candidates = append(alive, stable...)
+		}
 		candidates = filterLowLatency(candidates)
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no low-latency proxies")
 		}
 		return m.weightedRandom(candidates), nil
 	case StrategyStableFirst:
+		if len(stableFresh) > 0 {
+			return m.weightedRandom(stableFresh), nil
+		}
+		if len(stable) > 0 && len(aliveFresh) > 0 {
+			return m.weightedRandom(aliveFresh), nil
+		}
 		if len(stable) > 0 {
 			return m.weightedRandom(stable), nil
+		}
+		if len(aliveFresh) > 0 {
+			return m.weightedRandom(aliveFresh), nil
 		}
 		if len(alive) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
 		return m.weightedRandom(alive), nil
 	case StrategyWeighted, "":
-		candidates := append(alive, stable...)
+		candidates := append(aliveFresh, stableFresh...)
+		if len(candidates) == 0 {
+			candidates = append(alive, stable...)
+		}
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
 		return m.weightedRandom(candidates), nil
 	default:
-		candidates := append(alive, stable...)
+		candidates := append(aliveFresh, stableFresh...)
+		if len(candidates) == 0 {
+			candidates = append(alive, stable...)
+		}
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
@@ -103,32 +147,83 @@ func (m *Manager) MarkUsed(ctx context.Context, id int64, now time.Time) error {
 }
 
 func (m *Manager) OnSuccess(ctx context.Context, id int64, latency time.Duration, now time.Time) error {
+	_, err := m.OnSuccessEx(ctx, id, latency, now)
+	return err
+}
+
+func (m *Manager) OnSuccessEx(ctx context.Context, id int64, latency time.Duration, now time.Time) (UpdateResult, error) {
+	var res UpdateResult
 	p, err := m.store.GetProxyByID(ctx, id)
 	if err != nil {
-		return err
+		return res, err
 	}
+	res.FromStatus = p.Status
+
 	updated, del := m.scorer.OnSuccess(p, latency, now)
 	if del {
-		return m.store.DeleteProxy(ctx, id)
+		if err := m.store.DeleteProxy(ctx, id); err != nil {
+			return res, err
+		}
+		res.Deleted = true
+		res.DeleteReason = deleteReasonOnSuccess(updated, latency)
+		return res, nil
 	}
-	return m.store.UpdateProxyStats(ctx, updated)
+	res.ToStatus = updated.Status
+	return res, m.store.UpdateProxyStats(ctx, updated)
 }
 
 func (m *Manager) OnFailure(ctx context.Context, id int64, latency time.Duration, now time.Time) error {
+	_, err := m.OnFailureEx(ctx, id, latency, now)
+	return err
+}
+
+func (m *Manager) OnFailureEx(ctx context.Context, id int64, latency time.Duration, now time.Time) (UpdateResult, error) {
+	var res UpdateResult
 	p, err := m.store.GetProxyByID(ctx, id)
 	if err != nil {
-		return err
+		return res, err
 	}
+	res.FromStatus = p.Status
+
 	updated, del := m.scorer.OnFailure(p, latency, now)
 	if del {
-		return m.store.DeleteProxy(ctx, id)
+		if err := m.store.DeleteProxy(ctx, id); err != nil {
+			return res, err
+		}
+		res.Deleted = true
+		res.DeleteReason = deleteReasonOnFailure(updated, latency)
+		return res, nil
 	}
-	return m.store.UpdateProxyStats(ctx, updated)
+	res.ToStatus = updated.Status
+	return res, m.store.UpdateProxyStats(ctx, updated)
 }
 
 func (m *Manager) CleanupNoSuccess(ctx context.Context, maxAge time.Duration, now time.Time) (int64, error) {
 	cutoff := now.Add(-maxAge)
 	return m.store.DeleteNoSuccessSince(ctx, cutoff)
+}
+
+func deleteReasonOnSuccess(updated db.Proxy, latency time.Duration) string {
+	if MaxAllowedLatency > 0 && latency > MaxAllowedLatency {
+		return DeleteReasonLatency
+	}
+	if updated.Score <= 0 {
+		return DeleteReasonScore
+	}
+	return DeleteReasonUnknown
+}
+
+func deleteReasonOnFailure(updated db.Proxy, latency time.Duration) string {
+	if MaxAllowedLatency > 0 && latency > MaxAllowedLatency {
+		return DeleteReasonLatency
+	}
+	if updated.FailCount >= 3 {
+		return DeleteReasonFailCount
+	}
+	if updated.Score <= 0 {
+		return DeleteReasonScore
+	}
+	return DeleteReasonUnknown
 }
 
 func fWithStatus(f db.ListFilter, status string) db.ListFilter {
@@ -160,6 +255,20 @@ func filterExcluded(in []db.Proxy, exclude map[int64]struct{}) []db.Proxy {
 	out := in[:0]
 	for _, p := range in {
 		if _, found := exclude[p.ID]; found {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func filterNotUsedSince(in []db.Proxy, cutoff time.Time) []db.Proxy {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]db.Proxy, 0, len(in))
+	for _, p := range in {
+		if p.LastUsed.Valid && p.LastUsed.Time.After(cutoff) {
 			continue
 		}
 		out = append(out, p)

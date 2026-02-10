@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"proxy_pool/db"
@@ -27,9 +28,36 @@ type Checker struct {
 	InsecureTLS bool
 }
 
+type CheckerStats struct {
+	Targets               int64
+	Checked               int64
+	Success               int64
+	Failure               int64
+	Deleted               int64
+	DeletedByLat          int64
+	DeletedByFailCount    int64
+	DeletedByScore        int64
+	DeletedByUnknown      int64
+	PromotedToAlive       int64
+	PromotedToStable      int64
+	DemotedToNew          int64
+	DemotedToAlive        int64
+	SuccessLatencyTotalNS int64
+	SuccessLatencyMaxNS   int64
+	FailureLatencyTotalNS int64
+	FailureLatencyMaxNS   int64
+	UpdateErrors          int64
+}
+
 func (c *Checker) RunOnce(ctx context.Context) error {
+	_, err := c.RunOnceWithStats(ctx)
+	return err
+}
+
+func (c *Checker) RunOnceWithStats(ctx context.Context) (CheckerStats, error) {
+	var stats CheckerStats
 	if c == nil || c.Store == nil || c.Manager == nil {
-		return errors.New("checker not initialized")
+		return stats, errors.New("checker not initialized")
 	}
 	if c.Concurrency <= 0 {
 		c.Concurrency = 100
@@ -39,13 +67,14 @@ func (c *Checker) RunOnce(ctx context.Context) error {
 	for _, st := range []string{StatusNew, StatusAlive, StatusStable} {
 		ps, err := c.Store.ListProxies(ctx, db.ListFilter{Status: st, Limit: 5000})
 		if err != nil {
-			return err
+			return stats, err
 		}
 		proxies = append(proxies, ps...)
 	}
 	if len(proxies) == 0 {
-		return nil
+		return stats, nil
 	}
+	stats.Targets = int64(len(proxies))
 
 	sem := make(chan struct{}, c.Concurrency)
 	var wg sync.WaitGroup
@@ -61,17 +90,93 @@ func (c *Checker) RunOnce(ctx context.Context) error {
 			}
 			defer func() { <-sem }()
 
+			atomic.AddInt64(&stats.Checked, 1)
 			alive, latency, err := c.checkOne(ctx, p)
 			now := time.Now()
 			if err != nil || !alive {
-				_ = c.Manager.OnFailure(context.Background(), p.ID, latency, now)
+				atomic.AddInt64(&stats.Failure, 1)
+				atomic.AddInt64(&stats.FailureLatencyTotalNS, latency.Nanoseconds())
+				atomicMaxInt64(&stats.FailureLatencyMaxNS, latency.Nanoseconds())
+
+				res, upErr := c.Manager.OnFailureEx(context.Background(), p.ID, latency, now)
+				if upErr != nil {
+					atomic.AddInt64(&stats.UpdateErrors, 1)
+				}
+				if res.Deleted {
+					atomic.AddInt64(&stats.Deleted, 1)
+					switch res.DeleteReason {
+					case DeleteReasonLatency:
+						atomic.AddInt64(&stats.DeletedByLat, 1)
+					case DeleteReasonFailCount:
+						atomic.AddInt64(&stats.DeletedByFailCount, 1)
+					case DeleteReasonScore:
+						atomic.AddInt64(&stats.DeletedByScore, 1)
+					default:
+						atomic.AddInt64(&stats.DeletedByUnknown, 1)
+					}
+				} else {
+					applyTransitionStats(&stats, res.FromStatus, res.ToStatus)
+				}
 				return
 			}
-			_ = c.Manager.OnSuccess(context.Background(), p.ID, latency, now)
+			atomic.AddInt64(&stats.Success, 1)
+			atomic.AddInt64(&stats.SuccessLatencyTotalNS, latency.Nanoseconds())
+			atomicMaxInt64(&stats.SuccessLatencyMaxNS, latency.Nanoseconds())
+
+			res, upErr := c.Manager.OnSuccessEx(context.Background(), p.ID, latency, now)
+			if upErr != nil {
+				atomic.AddInt64(&stats.UpdateErrors, 1)
+			}
+			if res.Deleted {
+				atomic.AddInt64(&stats.Deleted, 1)
+				switch res.DeleteReason {
+				case DeleteReasonLatency:
+					atomic.AddInt64(&stats.DeletedByLat, 1)
+				case DeleteReasonFailCount:
+					atomic.AddInt64(&stats.DeletedByFailCount, 1)
+				case DeleteReasonScore:
+					atomic.AddInt64(&stats.DeletedByScore, 1)
+				default:
+					atomic.AddInt64(&stats.DeletedByUnknown, 1)
+				}
+			} else {
+				applyTransitionStats(&stats, res.FromStatus, res.ToStatus)
+			}
 		}()
 	}
 	wg.Wait()
-	return nil
+	return stats, nil
+}
+
+func atomicMaxInt64(addr *int64, v int64) {
+	for {
+		cur := atomic.LoadInt64(addr)
+		if v <= cur {
+			return
+		}
+		if atomic.CompareAndSwapInt64(addr, cur, v) {
+			return
+		}
+	}
+}
+
+func applyTransitionStats(stats *CheckerStats, fromStatus, toStatus string) {
+	if stats == nil {
+		return
+	}
+	if fromStatus == "" || toStatus == "" || fromStatus == toStatus {
+		return
+	}
+	switch {
+	case fromStatus == StatusNew && toStatus == StatusAlive:
+		atomic.AddInt64(&stats.PromotedToAlive, 1)
+	case fromStatus == StatusAlive && toStatus == StatusStable:
+		atomic.AddInt64(&stats.PromotedToStable, 1)
+	case fromStatus == StatusStable && toStatus == StatusAlive:
+		atomic.AddInt64(&stats.DemotedToAlive, 1)
+	case (fromStatus == StatusAlive || fromStatus == StatusStable) && toStatus == StatusNew:
+		atomic.AddInt64(&stats.DemotedToNew, 1)
+	}
 }
 
 func (c *Checker) checkOne(parent context.Context, p db.Proxy) (bool, time.Duration, error) {

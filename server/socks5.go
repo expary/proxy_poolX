@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *ProxyServer) handleSOCKS5(ctx context.Context, clientConn net.Conn, br *bufio.Reader) {
@@ -36,6 +37,12 @@ func (s *ProxyServer) handleSOCKS5(ctx context.Context, clientConn net.Conn, br 
 
 	if err := socks5Reply(clientConn, 0x00); err != nil {
 		return
+	}
+
+	if s.MaxTunnelDuration > 0 {
+		dl := time.Now().Add(s.MaxTunnelDuration)
+		_ = clientConn.SetDeadline(dl)
+		_ = upConn.SetDeadline(dl)
 	}
 
 	cbc := &bufferedConn{Conn: clientConn, r: br}

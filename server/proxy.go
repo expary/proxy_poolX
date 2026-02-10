@@ -13,14 +13,15 @@ import (
 )
 
 type ProxyServer struct {
-	ListenAddr     string
-	Username       string
-	Password       string
-	Router         Router
-	Pool           *pool.Manager
-	RetryOnFailure bool
-	MaxAttempts    int
-	Logger         *log.Logger
+	ListenAddr        string
+	Username          string
+	Password          string
+	Router            Router
+	Pool              *pool.Manager
+	RetryOnFailure    bool
+	MaxAttempts       int
+	MaxTunnelDuration time.Duration
+	Logger            *log.Logger
 }
 
 func (s *ProxyServer) Serve(ctx context.Context) error {
