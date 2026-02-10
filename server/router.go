@@ -88,6 +88,8 @@ func ruleDecision(rule Rule) Decision {
 	switch rule.Strategy {
 	case string(pool.StrategyLowLatency):
 		d.Strategy = pool.StrategyLowLatency
+	case string(pool.StrategyStableFirst):
+		d.Strategy = pool.StrategyStableFirst
 	case string(pool.StrategyWeighted), "":
 		d.Strategy = pool.StrategyWeighted
 	default:

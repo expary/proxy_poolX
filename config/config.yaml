@@ -18,7 +18,7 @@ fetcher:
   # GitHub "blob" links are supported and will be rewritten to raw automatically.
   urls:
     - "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json"
-    - "https://github.com/CharlesPikachu/freeproxy/blob/master/proxies.json"
+    - "https://raw.githubusercontent.com/CharlesPikachu/freeproxy/master/proxies.json"
   interval_minutes: 60
   timeout_seconds: 20
   max_retries: 3

@@ -19,8 +19,9 @@ type Manager struct {
 type SelectStrategy string
 
 const (
-	StrategyWeighted   SelectStrategy = "weighted"
-	StrategyLowLatency SelectStrategy = "low_latency"
+	StrategyWeighted    SelectStrategy = "weighted"
+	StrategyLowLatency  SelectStrategy = "low_latency"
+	StrategyStableFirst SelectStrategy = "stable_first"
 )
 
 type SelectOptions struct {
@@ -59,31 +60,38 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 	if err != nil {
 		return db.Proxy{}, err
 	}
-	candidates := append(alive, stable...)
 	if len(exclude) > 0 {
-		filtered := candidates[:0]
-		for _, p := range candidates {
-			if _, found := exclude[p.ID]; found {
-				continue
-			}
-			filtered = append(filtered, p)
-		}
-		candidates = filtered
-	}
-	if len(candidates) == 0 {
-		return db.Proxy{}, errors.New("no available proxies")
+		alive = filterExcluded(alive, exclude)
+		stable = filterExcluded(stable, exclude)
 	}
 
 	switch opt.Strategy {
 	case StrategyLowLatency:
+		candidates := append(alive, stable...)
 		candidates = filterLowLatency(candidates)
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no low-latency proxies")
 		}
 		return weightedRandom(m.rnd, candidates), nil
+	case StrategyStableFirst:
+		if len(stable) > 0 {
+			return weightedRandom(m.rnd, stable), nil
+		}
+		if len(alive) == 0 {
+			return db.Proxy{}, errors.New("no available proxies")
+		}
+		return weightedRandom(m.rnd, alive), nil
 	case StrategyWeighted, "":
+		candidates := append(alive, stable...)
+		if len(candidates) == 0 {
+			return db.Proxy{}, errors.New("no available proxies")
+		}
 		return weightedRandom(m.rnd, candidates), nil
 	default:
+		candidates := append(alive, stable...)
+		if len(candidates) == 0 {
+			return db.Proxy{}, errors.New("no available proxies")
+		}
 		return weightedRandom(m.rnd, candidates), nil
 	}
 }
@@ -139,6 +147,20 @@ func filterLowLatency(in []db.Proxy) []db.Proxy {
 	})
 	if len(out) > 50 {
 		out = out[:50]
+	}
+	return out
+}
+
+func filterExcluded(in []db.Proxy, exclude map[int64]struct{}) []db.Proxy {
+	if len(exclude) == 0 {
+		return in
+	}
+	out := in[:0]
+	for _, p := range in {
+		if _, found := exclude[p.ID]; found {
+			continue
+		}
+		out = append(out, p)
 	}
 	return out
 }
