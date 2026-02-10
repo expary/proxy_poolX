@@ -181,15 +181,22 @@ func mapToSeed(m map[string]any, typeHint string) (db.ProxySeed, bool) {
 		return db.ProxySeed{}, false
 	}
 
-	ptype := normalizeProxyType(firstString(m, "type", "protocol", "proxy_type", "proxyType", "scheme"))
-	if ptype == "" && parsedOK {
+	rawType := strings.TrimSpace(firstString(m, "type", "protocol", "proxy_type", "proxyType", "scheme"))
+	ptype := normalizeProxyType(rawType)
+	if rawType != "" && ptype == "" {
+		return db.ProxySeed{}, false
+	}
+	if ptype == "" && parsedOK && strings.TrimSpace(parsedAddr.Type) != "" {
 		ptype = normalizeProxyType(parsedAddr.Type)
+		if ptype == "" {
+			return db.ProxySeed{}, false
+		}
 	}
 	if ptype == "" {
 		ptype = normalizeProxyType(typeHint)
-	}
-	if ptype == "" {
-		ptype = "http"
+		if ptype == "" {
+			ptype = "http"
+		}
 	}
 	if ptype != "http" && ptype != "socks5" {
 		return db.ProxySeed{}, false
@@ -205,11 +212,14 @@ func stringToSeed(s, typeHint string) (db.ProxySeed, bool) {
 		return db.ProxySeed{}, false
 	}
 	ptype := normalizeProxyType(p.Type)
-	if ptype == "" {
-		ptype = normalizeProxyType(typeHint)
+	if strings.TrimSpace(p.Type) != "" && ptype == "" {
+		return db.ProxySeed{}, false
 	}
 	if ptype == "" {
-		ptype = "http"
+		ptype = normalizeProxyType(typeHint)
+		if ptype == "" {
+			ptype = "http"
+		}
 	}
 	if ptype != "http" && ptype != "socks5" {
 		return db.ProxySeed{}, false
@@ -232,6 +242,9 @@ func parseProxyString(s string) (parsedProxyString, bool) {
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err == nil {
+			if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+				return parsedProxyString{}, false
+			}
 			host := strings.TrimSpace(u.Hostname())
 			portStr := strings.TrimSpace(u.Port())
 			if host != "" && portStr != "" {

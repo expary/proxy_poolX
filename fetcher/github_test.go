@@ -52,8 +52,9 @@ func TestNormalizeJSON_ParsesCountryVariants(t *testing.T) {
 
 func TestNormalizeJSON_ParsesStringProxiesWithTypeHints(t *testing.T) {
 	data := []byte(`{
-		"http": ["1.1.1.1:80", "https://2.2.2.2:443", {"ip":"5.5.5.5","port":8080}],
-		"socks5": ["3.3.3.3:1080", "socks://4.4.4.4:1080"]
+		"http": ["1.1.1.1:80", "https://2.2.2.2:443", "http://9.9.9.9:80/path", "ssh://6.6.6.6:22", {"ip":"5.5.5.5","port":8080}, {"ip":"8.8.8.8","port":22,"type":"ssh"}],
+		"socks5": ["3.3.3.3:1080", "socks://4.4.4.4:1080"],
+		"weird": ["ftp://7.7.7.7:21"]
 	}`)
 
 	seeds, err := NormalizeJSON(data)
@@ -74,6 +75,17 @@ func TestNormalizeJSON_ParsesStringProxiesWithTypeHints(t *testing.T) {
 	} {
 		if _, ok := got[w]; !ok {
 			t.Fatalf("missing seed %q; got=%v", w, got)
+		}
+	}
+
+	for _, w := range []string{
+		"6.6.6.6:22:http",
+		"7.7.7.7:21:http",
+		"8.8.8.8:22:http",
+		"9.9.9.9:80:http",
+	} {
+		if _, ok := got[w]; ok {
+			t.Fatalf("unexpected seed %q; got=%v", w, got)
 		}
 	}
 }

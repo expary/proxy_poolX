@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand"
 	"sort"
+	"sync"
 	"time"
 
 	"proxy_pool/db"
@@ -14,6 +15,7 @@ type Manager struct {
 	store  *db.Store
 	scorer Scorer
 	rnd    *rand.Rand
+	rndMu  sync.Mutex
 }
 
 type SelectStrategy string
@@ -72,27 +74,27 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no low-latency proxies")
 		}
-		return weightedRandom(m.rnd, candidates), nil
+		return m.weightedRandom(candidates), nil
 	case StrategyStableFirst:
 		if len(stable) > 0 {
-			return weightedRandom(m.rnd, stable), nil
+			return m.weightedRandom(stable), nil
 		}
 		if len(alive) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
-		return weightedRandom(m.rnd, alive), nil
+		return m.weightedRandom(alive), nil
 	case StrategyWeighted, "":
 		candidates := append(alive, stable...)
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
-		return weightedRandom(m.rnd, candidates), nil
+		return m.weightedRandom(candidates), nil
 	default:
 		candidates := append(alive, stable...)
 		if len(candidates) == 0 {
 			return db.Proxy{}, errors.New("no available proxies")
 		}
-		return weightedRandom(m.rnd, candidates), nil
+		return m.weightedRandom(candidates), nil
 	}
 }
 
@@ -165,7 +167,7 @@ func filterExcluded(in []db.Proxy, exclude map[int64]struct{}) []db.Proxy {
 	return out
 }
 
-func weightedRandom(rnd *rand.Rand, in []db.Proxy) db.Proxy {
+func (m *Manager) weightedRandom(in []db.Proxy) db.Proxy {
 	total := 0
 	for _, p := range in {
 		if p.Score > 0 {
@@ -173,9 +175,14 @@ func weightedRandom(rnd *rand.Rand, in []db.Proxy) db.Proxy {
 		}
 	}
 	if total <= 0 {
-		return in[rnd.Intn(len(in))]
+		m.rndMu.Lock()
+		idx := m.rnd.Intn(len(in))
+		m.rndMu.Unlock()
+		return in[idx]
 	}
-	n := rnd.Intn(total)
+	m.rndMu.Lock()
+	n := m.rnd.Intn(total)
+	m.rndMu.Unlock()
 	acc := 0
 	for _, p := range in {
 		w := p.Score
