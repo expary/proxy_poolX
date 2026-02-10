@@ -1,0 +1,43 @@
+package fetcher
+
+import (
+	"strconv"
+	"testing"
+)
+
+func TestNormalizeJSON_ParsesCountryVariants(t *testing.T) {
+	data := []byte(`[
+		{"ip":"1.1.1.1","port":80,"type":"http","country":"us"},
+		{"ip":"2.2.2.2","port":81,"type":"http","country_code":"jp"},
+		{"ip":"3.3.3.3","port":82,"type":"http","country":{"code":"de","name":"Germany"}},
+		{"ip":"4.4.4.4","port":83,"type":"http","geo":{"country":{"iso2":"fr"}}},
+		{"ip":"5.5.5.5","port":84,"type":"http","location":{"countryCode":"GB"}}
+	]`)
+
+	seeds, err := NormalizeJSON(data)
+	if err != nil {
+		t.Fatalf("NormalizeJSON: %v", err)
+	}
+	if len(seeds) != 5 {
+		t.Fatalf("expected 5 seeds, got %d", len(seeds))
+	}
+
+	got := make(map[string]string, len(seeds))
+	for _, s := range seeds {
+		key := s.IP + ":" + strconv.Itoa(s.Port) + ":" + s.Type
+		got[key] = s.Country
+	}
+
+	want := map[string]string{
+		"1.1.1.1:80:http": "US",
+		"2.2.2.2:81:http": "JP",
+		"3.3.3.3:82:http": "DE",
+		"4.4.4.4:83:http": "FR",
+		"5.5.5.5:84:http": "GB",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Fatalf("key %q: expected country %q, got %q", k, w, got[k])
+		}
+	}
+}

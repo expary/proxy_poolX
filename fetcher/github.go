@@ -142,8 +142,83 @@ func mapToSeed(m map[string]any) (db.ProxySeed, bool) {
 		return db.ProxySeed{}, false
 	}
 
-	country := strings.TrimSpace(firstString(m, "country", "country_code", "countryCode"))
+	country := extractCountry(m)
 	return db.ProxySeed{IP: ip, Port: port, Type: ptype, Country: country}, true
+}
+
+func extractCountry(m map[string]any) string {
+	if s := firstString(m, "country_code", "countryCode", "country", "country_name", "countryName", "cc"); s != "" {
+		return normalizeCountry(s)
+	}
+
+	// Common nested structures:
+	// - country: { code: "US", name: "United States" }
+	// - geo/location: { country: "US" } / { countryCode: "US" }
+	for _, k := range []string{"country", "geo", "geolocation", "location", "country_info", "countryInfo"} {
+		if v, ok := m[k]; ok {
+			if s := extractCountryFromValue(v); s != "" {
+				return normalizeCountry(s)
+			}
+		}
+	}
+	return ""
+}
+
+func extractCountryFromValue(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case map[string]any:
+		// Prefer ISO-like codes when available.
+		if s := firstString(t, "country_code", "countryCode", "iso2", "iso", "cc", "code"); s != "" && looksLikeCountryCode(s) {
+			return s
+		}
+		if s := firstString(t, "country", "country_name", "countryName"); s != "" {
+			return s
+		}
+		if s := firstString(t, "name"); s != "" {
+			return s
+		}
+		if v2, ok := t["country"]; ok {
+			return extractCountryFromValue(v2)
+		}
+	case []any:
+		for _, item := range t {
+			if s := extractCountryFromValue(item); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeCountry(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if looksLikeCountryCode(s) {
+		return strings.ToUpper(s)
+	}
+	return s
+}
+
+func looksLikeCountryCode(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 2 && len(s) != 3 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			continue
+		}
+		if c >= 'a' && c <= 'z' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func firstString(m map[string]any, keys ...string) string {
