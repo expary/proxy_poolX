@@ -151,6 +151,7 @@ func runFetcherLoop(ctx context.Context, store *db.Store, httpClient *http.Clien
 
 func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cfg config.Config) error {
 	log.Printf("fetch start: %s", cfg.Fetcher.URL)
+	const normalizeVersion = "2"
 	var lastErr error
 	backoff := 2 * time.Second
 	for attempt := 0; attempt <= cfg.Fetcher.MaxRetries; attempt++ {
@@ -173,8 +174,10 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 		}
 
 		if prev, ok, err := store.GetMeta(ctx, "source_hash"); err == nil && ok && prev == hash {
-			log.Printf("fetch unchanged: hash=%s", hash)
-			return nil
+			if ver, ok, err := store.GetMeta(ctx, "normalize_version"); err == nil && ok && ver == normalizeVersion {
+				log.Printf("fetch unchanged: hash=%s", hash)
+				return nil
+			}
 		}
 
 		seeds, err := fetcher.NormalizeJSON(b)
@@ -191,6 +194,7 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 			continue
 		}
 		_ = store.SetMeta(context.Background(), "source_hash", hash)
+		_ = store.SetMeta(context.Background(), "normalize_version", normalizeVersion)
 		log.Printf("fetch import: inserted=%d total=%d", n, len(seeds))
 		return nil
 	}

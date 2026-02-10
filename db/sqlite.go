@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -129,15 +130,24 @@ func (s *Store) UpsertProxies(ctx context.Context, seeds []ProxySeed) (inserted 
 	if len(seeds) == 0 {
 		return 0, nil
 	}
-	stmt := `INSERT OR IGNORE INTO proxies(ip, port, type, country, status, updated_at) VALUES(?, ?, ?, NULLIF(?, ''), 'new', CURRENT_TIMESTAMP);`
+	insertStmt := `INSERT OR IGNORE INTO proxies(ip, port, type, country, status, updated_at) VALUES(?, ?, ?, NULLIF(?, ''), 'new', CURRENT_TIMESTAMP);`
+	updateCountryStmt := `UPDATE proxies
+		SET country=COALESCE(NULLIF(?, ''), country), updated_at=CURRENT_TIMESTAMP
+		WHERE ip=? AND port=? AND type=? AND (country IS NULL OR trim(country)='');`
 	for _, seed := range seeds {
-		res, e := s.db.ExecContext(ctx, stmt, seed.IP, seed.Port, seed.Type, seed.Country)
+		res, e := s.db.ExecContext(ctx, insertStmt, seed.IP, seed.Port, seed.Type, seed.Country)
 		if e != nil {
 			return 0, e
 		}
 		ra, _ := res.RowsAffected()
 		if ra > 0 {
 			inserted++
+		}
+
+		if strings.TrimSpace(seed.Country) != "" {
+			if _, e := s.db.ExecContext(ctx, updateCountryStmt, seed.Country, seed.IP, seed.Port, seed.Type); e != nil {
+				return 0, e
+			}
 		}
 	}
 	return inserted, nil
