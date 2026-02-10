@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,7 +24,40 @@ type Client interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// CanonicalSource normalizes common URL forms (e.g. GitHub blob URLs) into a
+// canonical fetchable URL.
+func CanonicalSource(src string) string {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return ""
+	}
+
+	u, err := url.Parse(src)
+	if err != nil || !strings.EqualFold(u.Host, "github.com") {
+		return src
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(parts) < 5 || parts[2] != "blob" {
+		return src
+	}
+	owner := parts[0]
+	repo := parts[1]
+	ref := parts[3]
+	filePath := strings.Join(parts[4:], "/")
+	if owner == "" || repo == "" || ref == "" || filePath == "" {
+		return src
+	}
+
+	u.Scheme = "https"
+	u.Host = "raw.githubusercontent.com"
+	u.Path = "/" + owner + "/" + repo + "/" + ref + "/" + filePath
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 func Fetch(ctx context.Context, c Client, src string, timeout time.Duration) ([]byte, string, error) {
+	src = CanonicalSource(src)
 	if src == "" {
 		return nil, "", errors.New("fetch url is empty")
 	}
@@ -41,6 +75,7 @@ func Fetch(ctx context.Context, c Client, src string, timeout time.Duration) ([]
 	if err != nil {
 		return nil, "", err
 	}
+	req.Header.Set("User-Agent", "proxy_pool/1.0")
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -83,7 +118,7 @@ func NormalizeJSON(data []byte) ([]db.ProxySeed, error) {
 		return nil, err
 	}
 	var out []db.ProxySeed
-	extractSeeds(v, &out)
+	extractSeeds(v, &out, "")
 
 	uniq := make(map[string]db.ProxySeed, len(out))
 	for _, s := range out {
@@ -97,53 +132,198 @@ func NormalizeJSON(data []byte) ([]db.ProxySeed, error) {
 	return out, nil
 }
 
-func extractSeeds(v any, out *[]db.ProxySeed) {
+func extractSeeds(v any, out *[]db.ProxySeed, typeHint string) {
 	switch t := v.(type) {
 	case []any:
 		for _, item := range t {
-			extractSeeds(item, out)
+			extractSeeds(item, out, typeHint)
 		}
 	case map[string]any:
-		if seed, ok := mapToSeed(t); ok {
+		if seed, ok := mapToSeed(t, typeHint); ok {
 			*out = append(*out, seed)
 		}
-		for _, item := range t {
-			extractSeeds(item, out)
+		for k, item := range t {
+			nextHint := typeHint
+			if h := hintProxyTypeFromKey(k); h != "" {
+				nextHint = h
+			}
+			extractSeeds(item, out, nextHint)
+		}
+	case string:
+		if seed, ok := stringToSeed(t, typeHint); ok {
+			*out = append(*out, seed)
 		}
 	}
 }
 
-func mapToSeed(m map[string]any) (db.ProxySeed, bool) {
-	ip := firstString(m, "ip", "host", "address")
-	if ip == "" {
+func mapToSeed(m map[string]any, typeHint string) (db.ProxySeed, bool) {
+	addr := firstString(m, "ip", "host", "address", "addr", "proxy", "proxy_addr", "proxyAddress", "server")
+	if addr == "" {
 		return db.ProxySeed{}, false
 	}
-	ip = strings.TrimSpace(ip)
-	parsedIP := net.ParseIP(ip)
-	if parsedIP == nil {
+	addr = strings.TrimSpace(addr)
+
+	parsedAddr, parsedOK := parseProxyString(addr)
+	ip := addr
+	if parsedOK && parsedAddr.IP != "" {
+		ip = parsedAddr.IP
+	}
+	if net.ParseIP(ip) == nil {
 		return db.ProxySeed{}, false
 	}
 
-	port, ok := firstInt(m, "port")
-	if !ok || port <= 0 || port > 65535 {
+	port, ok := firstInt(m, "port", "proxy_port", "proxyPort")
+	if (!ok || port <= 0 || port > 65535) && parsedOK {
+		port = parsedAddr.Port
+		ok = port > 0 && port <= 65535
+	}
+	if !ok {
 		return db.ProxySeed{}, false
 	}
 
-	ptype := strings.ToLower(strings.TrimSpace(firstString(m, "type", "protocol", "proxy_type", "proxyType")))
-	switch ptype {
-	case "socks5", "socks":
-		ptype = "socks5"
-	case "http", "https":
+	ptype := normalizeProxyType(firstString(m, "type", "protocol", "proxy_type", "proxyType", "scheme"))
+	if ptype == "" && parsedOK {
+		ptype = normalizeProxyType(parsedAddr.Type)
+	}
+	if ptype == "" {
+		ptype = normalizeProxyType(typeHint)
+	}
+	if ptype == "" {
 		ptype = "http"
-	default:
-		if ptype == "" {
-			return db.ProxySeed{}, false
-		}
+	}
+	if ptype != "http" && ptype != "socks5" {
 		return db.ProxySeed{}, false
 	}
 
 	country := extractCountry(m)
 	return db.ProxySeed{IP: ip, Port: port, Type: ptype, Country: country}, true
+}
+
+func stringToSeed(s, typeHint string) (db.ProxySeed, bool) {
+	p, ok := parseProxyString(s)
+	if !ok {
+		return db.ProxySeed{}, false
+	}
+	ptype := normalizeProxyType(p.Type)
+	if ptype == "" {
+		ptype = normalizeProxyType(typeHint)
+	}
+	if ptype == "" {
+		ptype = "http"
+	}
+	if ptype != "http" && ptype != "socks5" {
+		return db.ProxySeed{}, false
+	}
+	return db.ProxySeed{IP: p.IP, Port: p.Port, Type: ptype, Country: ""}, true
+}
+
+type parsedProxyString struct {
+	IP   string
+	Port int
+	Type string
+}
+
+func parseProxyString(s string) (parsedProxyString, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return parsedProxyString{}, false
+	}
+
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err == nil {
+			host := strings.TrimSpace(u.Hostname())
+			portStr := strings.TrimSpace(u.Port())
+			if host != "" && portStr != "" {
+				port, err := strconv.Atoi(portStr)
+				if err == nil && port > 0 && port <= 65535 && net.ParseIP(host) != nil {
+					return parsedProxyString{IP: host, Port: port, Type: u.Scheme}, true
+				}
+			}
+		}
+	}
+
+	// Some lists use "user:pass@ip:port" without a scheme.
+	if at := strings.LastIndex(s, "@"); at >= 0 {
+		s = strings.TrimSpace(s[at+1:])
+	}
+
+	host, port, ok := splitIPPort(s)
+	if !ok {
+		return parsedProxyString{}, false
+	}
+	return parsedProxyString{IP: host, Port: port}, true
+}
+
+func splitIPPort(s string) (string, int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", 0, false
+	}
+
+	var host, portStr string
+	if strings.HasPrefix(s, "[") {
+		h, p, err := net.SplitHostPort(s)
+		if err != nil {
+			return "", 0, false
+		}
+		host, portStr = h, p
+	} else if strings.Count(s, ":") == 1 {
+		h, p, err := net.SplitHostPort(s)
+		if err != nil {
+			return "", 0, false
+		}
+		host, portStr = h, p
+	} else {
+		// Likely IPv6 without brackets; split by the last ':'.
+		idx := strings.LastIndex(s, ":")
+		if idx <= 0 || idx == len(s)-1 {
+			return "", 0, false
+		}
+		host, portStr = s[:idx], s[idx+1:]
+	}
+
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	portStr = strings.TrimSpace(portStr)
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return "", 0, false
+	}
+	if net.ParseIP(host) == nil {
+		return "", 0, false
+	}
+	return host, port, true
+}
+
+func normalizeProxyType(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "socks5", "socks":
+		return "socks5"
+	case "socks4", "socks4a":
+		return "socks4"
+	case "http", "https":
+		return "http"
+	default:
+		return ""
+	}
+}
+
+func hintProxyTypeFromKey(k string) string {
+	k = strings.ToLower(strings.TrimSpace(k))
+	if k == "" {
+		return ""
+	}
+	if strings.Contains(k, "socks5") || k == "socks" {
+		return "socks5"
+	}
+	if strings.Contains(k, "socks4") {
+		return "socks4"
+	}
+	if strings.HasPrefix(k, "http") || strings.HasPrefix(k, "https") {
+		return "http"
+	}
+	return ""
 }
 
 func extractCountry(m map[string]any) string {

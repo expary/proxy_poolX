@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
@@ -41,7 +44,12 @@ func main() {
 	cfg.Database.Path = resolvePath(repoRoot, cfg.Database.Path)
 	cfg.Log.Path = resolvePath(repoRoot, cfg.Log.Path)
 	cfg.Rules.Path = resolvePath(repoRoot, cfg.Rules.Path)
-	cfg.Fetcher.URL = resolveFetcherURL(repoRoot, cfg.Fetcher.URL)
+	sources := cfg.Fetcher.Sources()
+	for i := range sources {
+		sources[i] = resolveFetcherURL(repoRoot, sources[i])
+	}
+	cfg.Fetcher.URLs = sources
+	cfg.Fetcher.URL = ""
 
 	closeLog, err := setupLogging(cfg.Log.Path)
 	if err != nil {
@@ -81,7 +89,7 @@ func main() {
 
 	httpClient := &http.Client{Timeout: time.Duration(cfg.Fetcher.TimeoutSeconds) * time.Second}
 
-	log.Printf("db=%s listen=%s mode=%s fetch_url=%s", cfg.Database.Path, cfg.Proxy.Listen, mode, cfg.Fetcher.URL)
+	log.Printf("db=%s listen=%s mode=%s fetch_urls=%s", cfg.Database.Path, cfg.Proxy.Listen, mode, strings.Join(cfg.Fetcher.Sources(), ","))
 
 	if err := fetchOnce(ctx, store, httpClient, cfg); err != nil {
 		log.Printf("fetch once: %v", err)
@@ -150,8 +158,44 @@ func runFetcherLoop(ctx context.Context, store *db.Store, httpClient *http.Clien
 }
 
 func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cfg config.Config) error {
-	log.Printf("fetch start: %s", cfg.Fetcher.URL)
-	const normalizeVersion = "2"
+	sources := cfg.Fetcher.Sources()
+	if len(sources) == 0 {
+		return errors.New("fetcher url(s) is empty")
+	}
+
+	var lastErr error
+	var ok bool
+	for _, src := range sources {
+		if err := fetchOneSource(ctx, store, httpClient, cfg, src); err != nil {
+			lastErr = err
+			log.Printf("fetch source failed (%s): %v", src, err)
+			continue
+		}
+		ok = true
+	}
+	if ok {
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = context.DeadlineExceeded
+	}
+	return lastErr
+}
+
+func fetchOneSource(ctx context.Context, store *db.Store, httpClient *http.Client, cfg config.Config, src string) error {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return errors.New("empty source url")
+	}
+
+	const normalizeVersion = "3"
+	canonical := fetcher.CanonicalSource(src)
+	id := sourceMetaID(canonical)
+	hashKey := "source_hash:" + id
+	verKey := "normalize_version:" + id
+
+	log.Printf("fetch start: %s", src)
+
 	var lastErr error
 	backoff := 2 * time.Second
 	for attempt := 0; attempt <= cfg.Fetcher.MaxRetries; attempt++ {
@@ -167,14 +211,14 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 			}
 		}
 
-		b, hash, err := fetcher.Fetch(ctx, httpClient, cfg.Fetcher.URL, time.Duration(cfg.Fetcher.TimeoutSeconds)*time.Second)
+		b, hash, err := fetcher.Fetch(ctx, httpClient, src, time.Duration(cfg.Fetcher.TimeoutSeconds)*time.Second)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 
-		if prev, ok, err := store.GetMeta(ctx, "source_hash"); err == nil && ok && prev == hash {
-			if ver, ok, err := store.GetMeta(ctx, "normalize_version"); err == nil && ok && ver == normalizeVersion {
+		if prev, ok, err := store.GetMeta(ctx, hashKey); err == nil && ok && prev == hash {
+			if ver, ok, err := store.GetMeta(ctx, verKey); err == nil && ok && ver == normalizeVersion {
 				log.Printf("fetch unchanged: hash=%s", hash)
 				return nil
 			}
@@ -193,8 +237,8 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 			lastErr = err
 			continue
 		}
-		_ = store.SetMeta(context.Background(), "source_hash", hash)
-		_ = store.SetMeta(context.Background(), "normalize_version", normalizeVersion)
+		_ = store.SetMeta(context.Background(), hashKey, hash)
+		_ = store.SetMeta(context.Background(), verKey, normalizeVersion)
 		log.Printf("fetch import: inserted=%d total=%d", n, len(seeds))
 		return nil
 	}
@@ -202,6 +246,11 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 		lastErr = context.DeadlineExceeded
 	}
 	return lastErr
+}
+
+func sourceMetaID(src string) string {
+	sum := sha256.Sum256([]byte(src))
+	return hex.EncodeToString(sum[:8])
 }
 
 func runHealthLoop(ctx context.Context, store *db.Store, mgr *pool.Manager, cfg config.Config) {
