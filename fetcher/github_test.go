@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestCanonicalSource_RewritesGitHubBlobToRaw(t *testing.T) {
+	in := "https://github.com/CharlesPikachu/freeproxy/blob/master/proxies.json"
+	want := "https://raw.githubusercontent.com/CharlesPikachu/freeproxy/master/proxies.json"
+	if got := CanonicalSource(in); got != want {
+		t.Fatalf("CanonicalSource: expected %q, got %q", want, got)
+	}
+}
+
 func TestNormalizeJSON_ParsesCountryVariants(t *testing.T) {
 	data := []byte(`[
 		{"ip":"1.1.1.1","port":80,"type":"http","country":"us"},
@@ -38,6 +46,46 @@ func TestNormalizeJSON_ParsesCountryVariants(t *testing.T) {
 	for k, w := range want {
 		if got[k] != w {
 			t.Fatalf("key %q: expected country %q, got %q", k, w, got[k])
+		}
+	}
+}
+
+func TestNormalizeJSON_ParsesStringProxiesWithTypeHints(t *testing.T) {
+	data := []byte(`{
+		"http": ["1.1.1.1:80", "https://2.2.2.2:443", "http://9.9.9.9:80/path", "ssh://6.6.6.6:22", {"ip":"5.5.5.5","port":8080}, {"ip":"8.8.8.8","port":22,"type":"ssh"}],
+		"socks5": ["3.3.3.3:1080", "socks://4.4.4.4:1080"],
+		"weird": ["ftp://7.7.7.7:21"]
+	}`)
+
+	seeds, err := NormalizeJSON(data)
+	if err != nil {
+		t.Fatalf("NormalizeJSON: %v", err)
+	}
+	got := make(map[string]struct{}, len(seeds))
+	for _, s := range seeds {
+		got[s.IP+":"+strconv.Itoa(s.Port)+":"+s.Type] = struct{}{}
+	}
+
+	for _, w := range []string{
+		"1.1.1.1:80:http",
+		"2.2.2.2:443:http",
+		"3.3.3.3:1080:socks5",
+		"4.4.4.4:1080:socks5",
+		"5.5.5.5:8080:http",
+	} {
+		if _, ok := got[w]; !ok {
+			t.Fatalf("missing seed %q; got=%v", w, got)
+		}
+	}
+
+	for _, w := range []string{
+		"6.6.6.6:22:http",
+		"7.7.7.7:21:http",
+		"8.8.8.8:22:http",
+		"9.9.9.9:80:http",
+	} {
+		if _, ok := got[w]; ok {
+			t.Fatalf("unexpected seed %q; got=%v", w, got)
 		}
 	}
 }

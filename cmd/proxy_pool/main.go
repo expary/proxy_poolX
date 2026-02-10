@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +45,12 @@ func main() {
 	cfg.Database.Path = resolvePath(repoRoot, cfg.Database.Path)
 	cfg.Log.Path = resolvePath(repoRoot, cfg.Log.Path)
 	cfg.Rules.Path = resolvePath(repoRoot, cfg.Rules.Path)
-	cfg.Fetcher.URL = resolveFetcherURL(repoRoot, cfg.Fetcher.URL)
+	sources := cfg.Fetcher.Sources()
+	for i := range sources {
+		sources[i] = resolveFetcherURL(repoRoot, sources[i])
+	}
+	cfg.Fetcher.URLs = sources
+	cfg.Fetcher.URL = ""
 
 	closeLog, err := setupLogging(cfg.Log.Path)
 	if err != nil {
@@ -71,6 +80,9 @@ func main() {
 	}
 
 	mgr := pool.NewManager(store)
+	if cfg.Proxy.MinReuseIntervalSeconds > 0 {
+		mgr.MinReuseInterval = time.Duration(cfg.Proxy.MinReuseIntervalSeconds) * time.Second
+	}
 
 	router := server.Router{}
 	if r, err := server.LoadRouter(cfg.Rules.Path); err == nil {
@@ -81,12 +93,20 @@ func main() {
 
 	httpClient := &http.Client{Timeout: time.Duration(cfg.Fetcher.TimeoutSeconds) * time.Second}
 
-	log.Printf("db=%s listen=%s mode=%s fetch_url=%s", cfg.Database.Path, cfg.Proxy.Listen, mode, cfg.Fetcher.URL)
+	log.Printf(
+		"db=%s listen=%s mode=%s fetch_urls=%s min_reuse=%s max_tunnel=%s",
+		cfg.Database.Path,
+		cfg.Proxy.Listen,
+		mode,
+		strings.Join(cfg.Fetcher.Sources(), ","),
+		mgr.MinReuseInterval,
+		(time.Duration(cfg.Proxy.MaxTunnelDurationSeconds) * time.Second),
+	)
 
 	if err := fetchOnce(ctx, store, httpClient, cfg); err != nil {
 		log.Printf("fetch once: %v", err)
 	}
-	if err := logDBSummary(ctx, store); err != nil {
+	if _, err := logDBSummary(ctx, store); err != nil {
 		log.Printf("db summary: %v", err)
 	}
 
@@ -95,7 +115,7 @@ func main() {
 		if err := runHealthOnce(ctx, store, mgr, cfg); err != nil {
 			log.Printf("health once: %v", err)
 		}
-		if err := logDBSummary(ctx, store); err != nil {
+		if _, err := logDBSummary(ctx, store); err != nil {
 			log.Printf("db summary: %v", err)
 		}
 		return
@@ -113,13 +133,14 @@ func main() {
 	go runHealthLoop(ctx, store, mgr, cfg)
 
 	srv := &server.ProxyServer{
-		ListenAddr:     cfg.Proxy.Listen,
-		Username:       cfg.Auth.Username,
-		Password:       cfg.Auth.Password,
-		Router:         router,
-		Pool:           mgr,
-		RetryOnFailure: cfg.Proxy.RetryOnFailure,
-		MaxAttempts:    cfg.Proxy.MaxAttempts,
+		ListenAddr:        cfg.Proxy.Listen,
+		Username:          cfg.Auth.Username,
+		Password:          cfg.Auth.Password,
+		Router:            router,
+		Pool:              mgr,
+		RetryOnFailure:    cfg.Proxy.RetryOnFailure,
+		MaxAttempts:       cfg.Proxy.MaxAttempts,
+		MaxTunnelDuration: time.Duration(cfg.Proxy.MaxTunnelDurationSeconds) * time.Second,
 	}
 	if err := srv.Serve(ctx); err != nil {
 		log.Fatalf("proxy server: %v", err)
@@ -134,6 +155,9 @@ func runFetcherLoop(ctx context.Context, store *db.Store, httpClient *http.Clien
 	if err := fetchOnce(ctx, store, httpClient, cfg); err != nil {
 		log.Printf("fetch once: %v", err)
 	}
+	if _, err := logDBSummary(ctx, store); err != nil {
+		log.Printf("db summary: %v", err)
+	}
 
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -145,20 +169,116 @@ func runFetcherLoop(ctx context.Context, store *db.Store, httpClient *http.Clien
 			if err := fetchOnce(ctx, store, httpClient, cfg); err != nil {
 				log.Printf("fetch once: %v", err)
 			}
+			if _, err := logDBSummary(ctx, store); err != nil {
+				log.Printf("db summary: %v", err)
+			}
 		}
 	}
 }
 
 func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cfg config.Config) error {
-	log.Printf("fetch start: %s", cfg.Fetcher.URL)
-	const normalizeVersion = "2"
+	sources := cfg.Fetcher.Sources()
+	if len(sources) == 0 {
+		return errors.New("fetcher url(s) is empty")
+	}
+
+	type fetchOnceStats struct {
+		ok         int
+		failed     int
+		unchanged  int
+		inserted   int
+		already    int
+		normalized int
+	}
+
+	start := time.Now()
+	var sum fetchOnceStats
+
+	var lastErr error
+	for _, src := range sources {
+		srcStart := time.Now()
+		st, err := fetchOneSource(ctx, store, httpClient, cfg, src)
+		srcDur := time.Since(srcStart).Round(time.Millisecond)
+		if err != nil {
+			lastErr = err
+			sum.failed++
+			log.Printf("fetch source summary: url=%s ok=0 dur=%s err=%v", src, srcDur, err)
+			continue
+		}
+		sum.ok++
+		if st.Unchanged {
+			sum.unchanged++
+			log.Printf("fetch source summary: url=%s unchanged=1 normalized=%d dur=%s", src, st.Normalized, srcDur)
+		} else {
+			already := 0
+			if st.Normalized > st.Inserted {
+				already = st.Normalized - st.Inserted
+			}
+			sum.already += already
+			log.Printf(
+				"fetch source summary: url=%s unchanged=0 normalized=%d inserted=%d already=%d dur=%s",
+				src,
+				st.Normalized,
+				st.Inserted,
+				already,
+				srcDur,
+			)
+		}
+		sum.inserted += st.Inserted
+		sum.normalized += st.Normalized
+	}
+
+	if sum.ok > 0 {
+		log.Printf(
+			"fetch summary: sources=%d ok=%d failed=%d unchanged=%d inserted=%d already=%d normalized=%d dur=%s",
+			len(sources),
+			sum.ok,
+			sum.failed,
+			sum.unchanged,
+			sum.inserted,
+			sum.already,
+			sum.normalized,
+			time.Since(start).Round(time.Millisecond),
+		)
+		return nil
+	}
+
+	if lastErr == nil {
+		lastErr = context.DeadlineExceeded
+	}
+	log.Printf("fetch summary: sources=%d ok=0 failed=%d dur=%s", len(sources), sum.failed, time.Since(start).Round(time.Millisecond))
+	return lastErr
+}
+
+type fetchSourceStats struct {
+	Inserted   int
+	Normalized int
+	Unchanged  bool
+}
+
+func fetchOneSource(ctx context.Context, store *db.Store, httpClient *http.Client, cfg config.Config, src string) (fetchSourceStats, error) {
+	var stats fetchSourceStats
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return stats, errors.New("empty source url")
+	}
+
+	const normalizeVersion = "3"
+	canonical := fetcher.CanonicalSource(src)
+	id := sourceMetaID(canonical)
+	hashKey := "source_hash:" + id
+	verKey := "normalize_version:" + id
+	totalKey := "source_total:" + id
+
+	log.Printf("fetch start: %s", src)
+
 	var lastErr error
 	backoff := 2 * time.Second
 	for attempt := 0; attempt <= cfg.Fetcher.MaxRetries; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return stats, ctx.Err()
 			case <-time.After(backoff):
 			}
 			backoff *= 2
@@ -167,16 +287,22 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 			}
 		}
 
-		b, hash, err := fetcher.Fetch(ctx, httpClient, cfg.Fetcher.URL, time.Duration(cfg.Fetcher.TimeoutSeconds)*time.Second)
+		b, hash, err := fetcher.Fetch(ctx, httpClient, src, time.Duration(cfg.Fetcher.TimeoutSeconds)*time.Second)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 
-		if prev, ok, err := store.GetMeta(ctx, "source_hash"); err == nil && ok && prev == hash {
-			if ver, ok, err := store.GetMeta(ctx, "normalize_version"); err == nil && ok && ver == normalizeVersion {
+		if prev, ok, err := store.GetMeta(ctx, hashKey); err == nil && ok && prev == hash {
+			if ver, ok, err := store.GetMeta(ctx, verKey); err == nil && ok && ver == normalizeVersion {
+				stats.Unchanged = true
+				if total, ok, err := store.GetMeta(ctx, totalKey); err == nil && ok {
+					if n, err := strconv.Atoi(strings.TrimSpace(total)); err == nil && n > 0 {
+						stats.Normalized = n
+					}
+				}
 				log.Printf("fetch unchanged: hash=%s", hash)
-				return nil
+				return stats, nil
 			}
 		}
 
@@ -193,15 +319,23 @@ func fetchOnce(ctx context.Context, store *db.Store, httpClient *http.Client, cf
 			lastErr = err
 			continue
 		}
-		_ = store.SetMeta(context.Background(), "source_hash", hash)
-		_ = store.SetMeta(context.Background(), "normalize_version", normalizeVersion)
+		_ = store.SetMeta(context.Background(), hashKey, hash)
+		_ = store.SetMeta(context.Background(), verKey, normalizeVersion)
+		_ = store.SetMeta(context.Background(), totalKey, strconv.Itoa(len(seeds)))
+		stats.Inserted = n
+		stats.Normalized = len(seeds)
 		log.Printf("fetch import: inserted=%d total=%d", n, len(seeds))
-		return nil
+		return stats, nil
 	}
 	if lastErr == nil {
 		lastErr = context.DeadlineExceeded
 	}
-	return lastErr
+	return stats, lastErr
+}
+
+func sourceMetaID(src string) string {
+	sum := sha256.Sum256([]byte(src))
+	return hex.EncodeToString(sum[:8])
 }
 
 func runHealthLoop(ctx context.Context, store *db.Store, mgr *pool.Manager, cfg config.Config) {
@@ -219,15 +353,9 @@ func runHealthLoop(ctx context.Context, store *db.Store, mgr *pool.Manager, cfg 
 		interval = 10 * time.Minute
 	}
 
-	if err := checker.RunOnce(ctx); err != nil {
+	if err := runHealthCycle(ctx, store, mgr, checker); err != nil {
 		log.Printf("health: %v", err)
 	}
-	if n, err := store.DeleteSlowerThan(ctx, pool.MaxAllowedLatency); err != nil {
-		log.Printf("cleanup slow: %v", err)
-	} else if n > 0 {
-		log.Printf("cleanup slow: deleted=%d (>%s)", n, pool.MaxAllowedLatency)
-	}
-	_ = logDBSummary(ctx, store)
 
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -236,17 +364,8 @@ func runHealthLoop(ctx context.Context, store *db.Store, mgr *pool.Manager, cfg 
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := checker.RunOnce(ctx); err != nil {
+			if err := runHealthCycle(ctx, store, mgr, checker); err != nil {
 				log.Printf("health: %v", err)
-			}
-			if n, err := store.DeleteSlowerThan(ctx, pool.MaxAllowedLatency); err != nil {
-				log.Printf("cleanup slow: %v", err)
-			} else if n > 0 {
-				log.Printf("cleanup slow: deleted=%d (>%s)", n, pool.MaxAllowedLatency)
-			}
-			_ = logDBSummary(ctx, store)
-			if _, err := mgr.CleanupNoSuccess(ctx, 24*time.Hour, time.Now()); err != nil {
-				log.Printf("cleanup: %v", err)
 			}
 		}
 	}
@@ -262,29 +381,147 @@ func runHealthOnce(ctx context.Context, store *db.Store, mgr *pool.Manager, cfg 
 		Concurrency: cfg.Health.Concurrency,
 		InsecureTLS: cfg.Health.InsecureSkipVerify,
 	}
-	if err := checker.RunOnce(ctx); err != nil {
-		return err
-	}
-	_, _ = store.DeleteSlowerThan(ctx, pool.MaxAllowedLatency)
-	_, _ = mgr.CleanupNoSuccess(ctx, 24*time.Hour, time.Now())
-	return nil
+	return runHealthCycle(ctx, store, mgr, checker)
 }
 
-func logDBSummary(ctx context.Context, store *db.Store) error {
+type dbSummary struct {
+	Total   int64
+	Checked int64
+	Alive   int64
+	Stable  int64
+	Valid   int64
+	Status  map[string]int64
+}
+
+func readDBSummary(ctx context.Context, store *db.Store) (dbSummary, error) {
+	var s dbSummary
 	total, err := store.CountProxies(ctx)
 	if err != nil {
-		return err
+		return s, err
 	}
 	checked, err := store.CountChecked(ctx)
 	if err != nil {
-		return err
+		return s, err
 	}
 	byStatus, err := store.CountByStatus(ctx)
 	if err != nil {
+		return s, err
+	}
+	s.Total = total
+	s.Checked = checked
+	s.Status = byStatus
+	s.Alive = byStatus[pool.StatusAlive]
+	s.Stable = byStatus[pool.StatusStable]
+	s.Valid = s.Alive + s.Stable
+	return s, nil
+}
+
+func logDBSummary(ctx context.Context, store *db.Store) (dbSummary, error) {
+	s, err := readDBSummary(ctx, store)
+	if err != nil {
+		return s, err
+	}
+	newCount := s.Status[pool.StatusNew]
+	validPct := 0.0
+	if s.Total > 0 {
+		validPct = float64(s.Valid) * 100 / float64(s.Total)
+	}
+	log.Printf(
+		"db proxies=%d checked=%d new=%d alive=%d stable=%d valid=%d(%.1f%%) status=%v",
+		s.Total,
+		s.Checked,
+		newCount,
+		s.Alive,
+		s.Stable,
+		s.Valid,
+		validPct,
+		s.Status,
+	)
+	return s, nil
+}
+
+func runHealthCycle(ctx context.Context, store *db.Store, mgr *pool.Manager, checker *pool.Checker) error {
+	start := time.Now()
+	pre, preErr := readDBSummary(ctx, store)
+
+	stats, checkErr := checker.RunOnceWithStats(ctx)
+
+	slowDeleted, err := store.DeleteSlowerThan(ctx, pool.MaxAllowedLatency)
+	if err != nil {
+		log.Printf("cleanup slow: %v", err)
+		slowDeleted = 0
+	}
+
+	staleDeleted, err := mgr.CleanupNoSuccess(ctx, 24*time.Hour, time.Now())
+	if err != nil {
+		log.Printf("cleanup: %v", err)
+		staleDeleted = 0
+	}
+
+	dbSum, err := logDBSummary(ctx, store)
+	if err != nil {
 		return err
 	}
-	log.Printf("db proxies=%d checked=%d status=%v", total, checked, byStatus)
-	return nil
+
+	successAvg := time.Duration(0)
+	if stats.Success > 0 {
+		successAvg = time.Duration(stats.SuccessLatencyTotalNS / stats.Success)
+	}
+	failureAvg := time.Duration(0)
+	if stats.Failure > 0 {
+		failureAvg = time.Duration(stats.FailureLatencyTotalNS / stats.Failure)
+	}
+	successMax := time.Duration(stats.SuccessLatencyMaxNS)
+	failureMax := time.Duration(stats.FailureLatencyMaxNS)
+
+	totalDeleted := stats.Deleted + slowDeleted + staleDeleted
+	newCount := dbSum.Status[pool.StatusNew]
+	deltaTotal := int64(0)
+	deltaNew := int64(0)
+	deltaAlive := int64(0)
+	deltaStable := int64(0)
+	deltaValid := int64(0)
+	if preErr == nil {
+		deltaTotal = dbSum.Total - pre.Total
+		deltaNew = newCount - pre.Status[pool.StatusNew]
+		deltaAlive = dbSum.Alive - pre.Alive
+		deltaStable = dbSum.Stable - pre.Stable
+		deltaValid = dbSum.Valid - pre.Valid
+	}
+	log.Printf(
+		"health summary: targets=%d checked=%d ok=%d fail=%d lat_ok_avg=%s lat_ok_max=%s lat_fail_avg=%s lat_fail_max=%s deleted=%d(scorer=%d lat=%d fail=%d score=%d unk=%d slow=%d stale=%d) promote(alive=%d stable=%d) demote(new=%d alive=%d) pool(total=%d new=%d valid=%d) delta(total=%+d new=%+d alive=%+d stable=%+d valid=%+d) update_errs=%d dur=%s",
+		stats.Targets,
+		stats.Checked,
+		stats.Success,
+		stats.Failure,
+		successAvg.Round(time.Millisecond),
+		successMax.Round(time.Millisecond),
+		failureAvg.Round(time.Millisecond),
+		failureMax.Round(time.Millisecond),
+		totalDeleted,
+		stats.Deleted,
+		stats.DeletedByLat,
+		stats.DeletedByFailCount,
+		stats.DeletedByScore,
+		stats.DeletedByUnknown,
+		slowDeleted,
+		staleDeleted,
+		stats.PromotedToAlive,
+		stats.PromotedToStable,
+		stats.DemotedToNew,
+		stats.DemotedToAlive,
+		dbSum.Total,
+		newCount,
+		dbSum.Valid,
+		deltaTotal,
+		deltaNew,
+		deltaAlive,
+		deltaStable,
+		deltaValid,
+		stats.UpdateErrors,
+		time.Since(start).Round(time.Millisecond),
+	)
+	return checkErr
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

@@ -12,9 +12,19 @@ proxy:
   listen: "127.0.0.1:7890"
   retry_on_failure: true
   max_attempts: 3
+  # Avoid picking the same upstream proxy too frequently (improves IP rotation).
+  # Set to 0 to disable.
+  min_reuse_interval_seconds: 5
+  # Force-close CONNECT/SOCKS tunnels after this duration (helps rotate HTTPS/SOCKS traffic).
+  # Set to 0 to disable.
+  max_tunnel_duration_seconds: 0
 
 fetcher:
-  url: "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json"
+  # You can provide a single `url` or multiple `urls`.
+  # GitHub "blob" links are supported and will be rewritten to raw automatically.
+  urls:
+    - "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json"
+    - "https://raw.githubusercontent.com/CharlesPikachu/freeproxy/master/proxies.json"
   interval_minutes: 60
   timeout_seconds: 20
   max_retries: 3
@@ -22,11 +32,13 @@ fetcher:
 health:
   # If you only need connectivity (fast) to Google IP, use:
   # curl -v -k https://216.58.200.174/generate_204
+  # Note: with check_mode: "tcp", we only care about host:port reachability via CONNECT/SOCKS5.
+  # The scheme/path are ignored except for choosing a default port (https->443, else->80) when port is omitted.
   check_url: "https://216.58.200.174/generate_204"
   # "tcp" only checks that the proxy can open a TCP tunnel (CONNECT/SOCKS5) to the target.
   # "http" performs an HTTP request (stricter).
   check_mode: "tcp"
-  interval_minutes: 10
+  interval_minutes: 20
   timeout_seconds: 100
   concurrency: 100
   max_allowed_latency_seconds: 6

@@ -32,16 +32,19 @@ type AuthConfig struct {
 }
 
 type ProxyConfig struct {
-	Listen         string `yaml:"listen" json:"listen"`
-	MaxAttempts    int    `yaml:"max_attempts" json:"max_attempts"`
-	RetryOnFailure bool   `yaml:"retry_on_failure" json:"retry_on_failure"`
+	Listen                   string `yaml:"listen" json:"listen"`
+	MaxAttempts              int    `yaml:"max_attempts" json:"max_attempts"`
+	RetryOnFailure           bool   `yaml:"retry_on_failure" json:"retry_on_failure"`
+	MinReuseIntervalSeconds  int    `yaml:"min_reuse_interval_seconds" json:"min_reuse_interval_seconds"`
+	MaxTunnelDurationSeconds int    `yaml:"max_tunnel_duration_seconds" json:"max_tunnel_duration_seconds"`
 }
 
 type FetcherConfig struct {
-	URL             string `yaml:"url" json:"url"`
-	IntervalMinutes int    `yaml:"interval_minutes" json:"interval_minutes"`
-	TimeoutSeconds  int    `yaml:"timeout_seconds" json:"timeout_seconds"`
-	MaxRetries      int    `yaml:"max_retries" json:"max_retries"`
+	URL             string   `yaml:"url" json:"url"`
+	URLs            []string `yaml:"urls" json:"urls"`
+	IntervalMinutes int      `yaml:"interval_minutes" json:"interval_minutes"`
+	TimeoutSeconds  int      `yaml:"timeout_seconds" json:"timeout_seconds"`
+	MaxRetries      int      `yaml:"max_retries" json:"max_retries"`
 }
 
 type HealthConfig struct {
@@ -86,6 +89,12 @@ func Load(path string) (Config, error) {
 	if cfg.Proxy.MaxAttempts <= 0 {
 		cfg.Proxy.MaxAttempts = 3
 	}
+	if cfg.Proxy.MinReuseIntervalSeconds < 0 {
+		cfg.Proxy.MinReuseIntervalSeconds = 0
+	}
+	if cfg.Proxy.MaxTunnelDurationSeconds < 0 {
+		cfg.Proxy.MaxTunnelDurationSeconds = 0
+	}
 	if cfg.Fetcher.IntervalMinutes <= 0 {
 		cfg.Fetcher.IntervalMinutes = 60
 	}
@@ -94,6 +103,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Fetcher.MaxRetries < 0 {
 		cfg.Fetcher.MaxRetries = 0
+	}
+	for i := range cfg.Fetcher.URLs {
+		cfg.Fetcher.URLs[i] = strings.TrimSpace(cfg.Fetcher.URLs[i])
 	}
 	if cfg.Health.IntervalMinutes <= 0 {
 		cfg.Health.IntervalMinutes = 10
@@ -120,4 +132,36 @@ func Load(path string) (Config, error) {
 		cfg.Rules.Path = "rules/rules.yaml"
 	}
 	return cfg, nil
+}
+
+func (c FetcherConfig) Sources() []string {
+	var sources []string
+	sources = append(sources, c.URLs...)
+	sources = append(sources, splitSources(c.URL)...)
+
+	out := make([]string, 0, len(sources))
+	seen := make(map[string]struct{}, len(sources))
+	for _, src := range sources {
+		src = strings.TrimSpace(src)
+		if src == "" {
+			continue
+		}
+		if _, ok := seen[src]; ok {
+			continue
+		}
+		seen[src] = struct{}{}
+		out = append(out, src)
+	}
+	return out
+}
+
+func splitSources(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ',', ' ', '\t', '\n', '\r':
+			return true
+		default:
+			return false
+		}
+	})
 }

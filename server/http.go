@@ -60,6 +60,12 @@ func (s *ProxyServer) handleHTTPConnect(ctx context.Context, clientConn net.Conn
 	}
 	defer func() { _ = upConn.Close() }()
 
+	if s.MaxTunnelDuration > 0 {
+		dl := time.Now().Add(s.MaxTunnelDuration)
+		_ = clientConn.SetDeadline(dl)
+		_ = upConn.SetDeadline(dl)
+	}
+
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 
 	cbc := &bufferedConn{Conn: clientConn, r: br}

@@ -7,6 +7,9 @@
 - 单端口本地代理入口：`127.0.0.1:7890`（HTTP Proxy + SOCKS5）
 - 用户名/密码认证（HTTP Basic / SOCKS5 User+Pass）
 - 代理池轮播（按 score 加权随机）+ 简单域名规则（low_latency / proxy_type / direct）
+  - 轮换粒度：HTTP 转发≈每个请求；HTTPS(HTTP CONNECT)/SOCKS≈每条隧道连接
+  - 可用 `proxy.min_reuse_interval_seconds` 避免短时间重复选中同一个上游（更“快”轮换）
+  - 可用 `proxy.max_tunnel_duration_seconds` 强制断开长隧道（让 HTTPS/SOCKS 也能更快换 IP）
 
 ## 运行
 
@@ -35,6 +38,7 @@ go run ./cmd/proxy_pool -config config/config.yaml
 - 慢节点阈值：默认 `> 6s` 会被物理删除，可在 `config/config.yaml` 的 `health.max_allowed_latency_seconds` 调整；设为 `0` 可关闭慢节点删除（见 `pool/scorer.go` 的 `MaxAllowedLatency`）
 - 建议把 `health.timeout_seconds` 设为 `>= 10`，否则超时会先走失败计数（满 3 次才删除）
 - `health.check_mode: "tcp"` 只测代理能否建立 TCP 隧道（HTTP CONNECT / SOCKS5 CONNECT），速度快且不会受 HTTPS 证书影响
+- 注意：当 `health.check_mode: "tcp"` 时，`health.check_url` 的 scheme/path 不影响检测逻辑（只看 host:port 是否可达）
 - `health.check_mode: "http"` 会发起真实 HTTP 请求（更严格）；当检测 URL 是 `https://<IP>/...`（例如 Google IP）时，通常需要开启 `health.insecure_skip_verify: true`
 
 ## 离线/受限环境

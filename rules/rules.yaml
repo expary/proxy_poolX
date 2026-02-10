@@ -14,3 +14,8 @@ rules:
   - match:
       domain: "example.cn"
     action: "direct"
+
+  # Fallback: prefer stable proxies for everything else.
+  - match:
+      domain: "*"
+    strategy: "stable_first"
