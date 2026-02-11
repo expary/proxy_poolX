@@ -2,7 +2,7 @@
 
 本项目实现一个本地代理池系统：
 
-- 每小时从 GitHub 拉取代理 JSON 并入库（SQLite）
+- 定时从 GitHub 公开代理源拉取代理 JSON 并入库（SQLite）
 - 异步健康检测（并发可控）+ 打分 + 连续失败自动物理删除
 - 单端口本地代理入口：`127.0.0.1:7890`（HTTP Proxy + SOCKS5）
 - 用户名/密码认证（HTTP Basic / SOCKS5 User+Pass）
@@ -10,6 +10,18 @@
   - 轮换粒度：HTTP 转发≈每个请求；HTTPS(HTTP CONNECT)/SOCKS≈每条隧道连接
   - 可用 `proxy.min_reuse_interval_seconds` 避免短时间重复选中同一个上游（更“快”轮换）
   - 可用 `proxy.max_tunnel_duration_seconds` 强制断开长隧道（让 HTTPS/SOCKS 也能更快换 IP）
+
+## 代理来源（默认数据源）
+
+默认会从 `config/config.yaml` 的 `fetcher.urls` 拉取代理列表并入库；当前默认配置使用了以下开源代理源（感谢作者/维护者）：
+
+- proxifly/free-proxy-list：<https://github.com/proxifly/free-proxy-list>
+  - raw：<https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json>
+- CharlesPikachu/freeproxy：<https://github.com/CharlesPikachu/freeproxy/tree/master>
+  - raw：<https://raw.githubusercontent.com/CharlesPikachu/freeproxy/master/proxies.json>
+
+你也可以在 `fetcher.urls` 里新增/替换更多来源；如果填的是 GitHub 的 `.../blob/...` 页面链接，程序会自动改写成 `raw` 地址再下载。
+注意：公开代理通常不稳定且存在安全风险（流量可被观察/篡改等），请仅在你能接受的场景使用并自行评估。
 
 ## 运行
 
