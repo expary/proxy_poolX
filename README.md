@@ -11,6 +11,13 @@
   - 可用 `proxy.min_reuse_interval_seconds` 避免短时间重复选中同一个上游（更“快”轮换）
   - 可用 `proxy.max_tunnel_duration_seconds` 强制断开长隧道（让 HTTPS/SOCKS 也能更快换 IP）
 
+## 近期改进（可靠性/可观测性）
+
+- 代理选择重试更智能：当“剩余可用代理数”小于“剩余重试次数”时，自动收缩重试次数，减少小代理池下的空转
+- 数据库更新更安全：`MarkUsed/OnSuccess/OnFailure` 使用带超时的 context（默认 2s），避免卡住转发/建隧道
+- 忽略错误也可追踪：上述数据库更新失败会尝试写入 `ProxyServer.Logger`（best-effort，不影响当前请求/隧道）
+- 错误信息更清晰：多次失败场景使用 `errors.Join` 合并错误，便于排查
+
 ## 代理来源（默认数据源）
 
 默认会从 `config/config.yaml` 的 `fetcher.urls` 拉取代理列表并入库；当前默认配置使用了以下开源代理源（感谢作者/维护者）：
