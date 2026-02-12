@@ -136,13 +136,16 @@ func (s *ProxyServer) forwardViaPool(ctx context.Context, clientConn net.Conn, r
 	for i := 0; i < attempts; i++ {
 		p, err := s.selectProxy(ctx, decision, exclude)
 		if err != nil {
+			if lastErr != nil && (errors.Is(err, pool.ErrNoAvailableProxies) || errors.Is(err, pool.ErrNoLowLatencyProxies)) {
+				break
+			}
 			if lastErr != nil {
-				return fmt.Errorf("%w; last=%v", err, lastErr)
+				return errors.Join(err, lastErr)
 			}
 			return err
 		}
 		exclude[p.ID] = struct{}{}
-		_ = s.Pool.MarkUsed(context.Background(), p.ID, time.Now())
+		s.markProxyUsed(ctx, p.ID)
 
 		start := time.Now()
 		var upConn net.Conn
@@ -168,10 +171,10 @@ func (s *ProxyServer) forwardViaPool(ctx context.Context, clientConn net.Conn, r
 		now := time.Now()
 		if err != nil {
 			lastErr = err
-			_ = s.Pool.OnFailure(context.Background(), p.ID, latency, now)
+			s.recordProxyFailure(ctx, p.ID, latency, now)
 			continue
 		}
-		_ = s.Pool.OnSuccess(context.Background(), p.ID, latency, now)
+		s.recordProxySuccess(ctx, p.ID, latency, now)
 		return nil
 	}
 	if lastErr == nil {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"proxy_pool/pool"
 )
 
 func (s *ProxyServer) dialTunnel(ctx context.Context, host, port string, decision Decision) (net.Conn, int64, error) {
@@ -27,13 +29,16 @@ func (s *ProxyServer) dialTunnel(ctx context.Context, host, port string, decisio
 	for i := 0; i < attempts; i++ {
 		p, err := s.selectProxy(ctx, decision, exclude)
 		if err != nil {
+			if lastErr != nil && (errors.Is(err, pool.ErrNoAvailableProxies) || errors.Is(err, pool.ErrNoLowLatencyProxies)) {
+				break
+			}
 			if lastErr != nil {
-				return nil, 0, fmt.Errorf("%w; last=%v", err, lastErr)
+				return nil, 0, errors.Join(err, lastErr)
 			}
 			return nil, 0, err
 		}
 		exclude[p.ID] = struct{}{}
-		_ = s.Pool.MarkUsed(context.Background(), p.ID, time.Now())
+		s.markProxyUsed(ctx, p.ID)
 
 		start := time.Now()
 		var conn net.Conn
@@ -49,10 +54,10 @@ func (s *ProxyServer) dialTunnel(ctx context.Context, host, port string, decisio
 		now := time.Now()
 		if err != nil {
 			lastErr = err
-			_ = s.Pool.OnFailure(context.Background(), p.ID, latency, now)
+			s.recordProxyFailure(ctx, p.ID, latency, now)
 			continue
 		}
-		_ = s.Pool.OnSuccess(context.Background(), p.ID, latency, now)
+		s.recordProxySuccess(ctx, p.ID, latency, now)
 		return conn, p.ID, nil
 	}
 	if lastErr == nil {

@@ -19,6 +19,11 @@ type Manager struct {
 	MinReuseInterval time.Duration
 }
 
+var (
+	ErrNoAvailableProxies  = errors.New("no available proxies")
+	ErrNoLowLatencyProxies = errors.New("no low-latency proxies")
+)
+
 type UpdateResult struct {
 	Deleted      bool
 	DeleteReason string
@@ -101,7 +106,7 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 		}
 		candidates = filterLowLatency(candidates)
 		if len(candidates) == 0 {
-			return db.Proxy{}, errors.New("no low-latency proxies")
+			return db.Proxy{}, ErrNoLowLatencyProxies
 		}
 		return m.weightedRandom(candidates), nil
 	case StrategyStableFirst:
@@ -118,7 +123,7 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 			return m.weightedRandom(aliveFresh), nil
 		}
 		if len(alive) == 0 {
-			return db.Proxy{}, errors.New("no available proxies")
+			return db.Proxy{}, ErrNoAvailableProxies
 		}
 		return m.weightedRandom(alive), nil
 	case StrategyWeighted, "":
@@ -127,7 +132,7 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 			candidates = append(alive, stable...)
 		}
 		if len(candidates) == 0 {
-			return db.Proxy{}, errors.New("no available proxies")
+			return db.Proxy{}, ErrNoAvailableProxies
 		}
 		return m.weightedRandom(candidates), nil
 	default:
@@ -136,13 +141,16 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 			candidates = append(alive, stable...)
 		}
 		if len(candidates) == 0 {
-			return db.Proxy{}, errors.New("no available proxies")
+			return db.Proxy{}, ErrNoAvailableProxies
 		}
 		return m.weightedRandom(candidates), nil
 	}
 }
 
 func (m *Manager) MarkUsed(ctx context.Context, id int64, now time.Time) error {
+	if m == nil || m.store == nil {
+		return errors.New("pool manager not initialized")
+	}
 	return m.store.TouchLastUsed(ctx, id, now)
 }
 
@@ -153,6 +161,9 @@ func (m *Manager) OnSuccess(ctx context.Context, id int64, latency time.Duration
 
 func (m *Manager) OnSuccessEx(ctx context.Context, id int64, latency time.Duration, now time.Time) (UpdateResult, error) {
 	var res UpdateResult
+	if m == nil || m.store == nil {
+		return res, errors.New("pool manager not initialized")
+	}
 	p, err := m.store.GetProxyByID(ctx, id)
 	if err != nil {
 		return res, err
@@ -179,6 +190,9 @@ func (m *Manager) OnFailure(ctx context.Context, id int64, latency time.Duration
 
 func (m *Manager) OnFailureEx(ctx context.Context, id int64, latency time.Duration, now time.Time) (UpdateResult, error) {
 	var res UpdateResult
+	if m == nil || m.store == nil {
+		return res, errors.New("pool manager not initialized")
+	}
 	p, err := m.store.GetProxyByID(ctx, id)
 	if err != nil {
 		return res, err
@@ -199,6 +213,9 @@ func (m *Manager) OnFailureEx(ctx context.Context, id int64, latency time.Durati
 }
 
 func (m *Manager) CleanupNoSuccess(ctx context.Context, maxAge time.Duration, now time.Time) (int64, error) {
+	if m == nil || m.store == nil {
+		return 0, errors.New("pool manager not initialized")
+	}
 	cutoff := now.Add(-maxAge)
 	return m.store.DeleteNoSuccessSince(ctx, cutoff)
 }
