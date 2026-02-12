@@ -22,6 +22,8 @@ type ProxyServer struct {
 	MaxAttempts       int
 	MaxTunnelDuration time.Duration
 	Logger            *log.Logger
+
+	poolUpdateMetrics *poolUpdateMetrics
 }
 
 func (s *ProxyServer) Serve(ctx context.Context) error {
@@ -36,6 +38,9 @@ func (s *ProxyServer) Serve(ctx context.Context) error {
 	}
 	if s.Logger == nil {
 		s.Logger = log.Default()
+	}
+	if s.poolUpdateMetrics == nil {
+		s.poolUpdateMetrics = &poolUpdateMetrics{}
 	}
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.ListenAddr)

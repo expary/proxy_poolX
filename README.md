@@ -16,6 +16,7 @@
 - 代理选择重试更智能：当“剩余可用代理数”小于“剩余重试次数”时，自动收缩重试次数，减少小代理池下的空转
 - 数据库更新更安全：`MarkUsed/OnSuccess/OnFailure` 使用带超时的 context（默认 2s），避免卡住转发/建隧道
 - 忽略错误也可追踪：上述数据库更新失败会尝试写入 `ProxyServer.Logger`（best-effort，不影响当前请求/隧道）
+- 指标收集（内置轻量计数）：记录 `MarkUsed/OnSuccess/OnFailure` 成功/失败次数，可通过 `ProxyServer.PoolUpdateMetricsSnapshot()` 读取快照
 - 错误信息更清晰：多次失败场景使用 `errors.Join` 合并错误，便于排查
 
 ## 代理来源（默认数据源）
