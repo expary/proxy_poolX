@@ -64,8 +64,13 @@ func (m *Manager) Select(ctx context.Context, opt SelectOptions) (db.Proxy, erro
 }
 
 func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclude map[int64]struct{}) (db.Proxy, error) {
+	p, _, err := m.SelectExcludingEx(ctx, opt, exclude)
+	return p, err
+}
+
+func (m *Manager) SelectExcludingEx(ctx context.Context, opt SelectOptions, exclude map[int64]struct{}) (db.Proxy, int, error) {
 	if m == nil || m.store == nil {
-		return db.Proxy{}, errors.New("pool manager not initialized")
+		return db.Proxy{}, 0, errors.New("pool manager not initialized")
 	}
 	now := time.Now()
 
@@ -78,15 +83,32 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 	// We treat both alive and stable as eligible.
 	alive, err := m.store.ListProxies(ctx, fWithStatus(f, StatusAlive))
 	if err != nil {
-		return db.Proxy{}, err
+		return db.Proxy{}, 0, err
 	}
 	stable, err := m.store.ListProxies(ctx, fWithStatus(f, StatusStable))
 	if err != nil {
-		return db.Proxy{}, err
+		return db.Proxy{}, 0, err
 	}
 	if len(exclude) > 0 {
 		alive = filterExcluded(alive, exclude)
 		stable = filterExcluded(stable, exclude)
+	}
+
+	remainingEligible := 0
+	switch opt.Strategy {
+	case StrategyLowLatency:
+		for _, p := range alive {
+			if p.LatencyMS.Valid {
+				remainingEligible++
+			}
+		}
+		for _, p := range stable {
+			if p.LatencyMS.Valid {
+				remainingEligible++
+			}
+		}
+	default:
+		remainingEligible = len(alive) + len(stable)
 	}
 
 	aliveFresh := alive
@@ -106,44 +128,44 @@ func (m *Manager) SelectExcluding(ctx context.Context, opt SelectOptions, exclud
 		}
 		candidates = filterLowLatency(candidates)
 		if len(candidates) == 0 {
-			return db.Proxy{}, ErrNoLowLatencyProxies
+			return db.Proxy{}, remainingEligible, ErrNoLowLatencyProxies
 		}
-		return m.weightedRandom(candidates), nil
+		return m.weightedRandom(candidates), remainingEligible, nil
 	case StrategyStableFirst:
 		if len(stableFresh) > 0 {
-			return m.weightedRandom(stableFresh), nil
+			return m.weightedRandom(stableFresh), remainingEligible, nil
 		}
 		if len(stable) > 0 && len(aliveFresh) > 0 {
-			return m.weightedRandom(aliveFresh), nil
+			return m.weightedRandom(aliveFresh), remainingEligible, nil
 		}
 		if len(stable) > 0 {
-			return m.weightedRandom(stable), nil
+			return m.weightedRandom(stable), remainingEligible, nil
 		}
 		if len(aliveFresh) > 0 {
-			return m.weightedRandom(aliveFresh), nil
+			return m.weightedRandom(aliveFresh), remainingEligible, nil
 		}
 		if len(alive) == 0 {
-			return db.Proxy{}, ErrNoAvailableProxies
+			return db.Proxy{}, remainingEligible, ErrNoAvailableProxies
 		}
-		return m.weightedRandom(alive), nil
+		return m.weightedRandom(alive), remainingEligible, nil
 	case StrategyWeighted, "":
 		candidates := append(aliveFresh, stableFresh...)
 		if len(candidates) == 0 {
 			candidates = append(alive, stable...)
 		}
 		if len(candidates) == 0 {
-			return db.Proxy{}, ErrNoAvailableProxies
+			return db.Proxy{}, remainingEligible, ErrNoAvailableProxies
 		}
-		return m.weightedRandom(candidates), nil
+		return m.weightedRandom(candidates), remainingEligible, nil
 	default:
 		candidates := append(aliveFresh, stableFresh...)
 		if len(candidates) == 0 {
 			candidates = append(alive, stable...)
 		}
 		if len(candidates) == 0 {
-			return db.Proxy{}, ErrNoAvailableProxies
+			return db.Proxy{}, remainingEligible, ErrNoAvailableProxies
 		}
-		return m.weightedRandom(candidates), nil
+		return m.weightedRandom(candidates), remainingEligible, nil
 	}
 }
 

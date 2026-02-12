@@ -134,7 +134,7 @@ func (s *ProxyServer) forwardViaPool(ctx context.Context, clientConn net.Conn, r
 	exclude := make(map[int64]struct{})
 	var lastErr error
 	for i := 0; i < attempts; i++ {
-		p, err := s.selectProxy(ctx, decision, exclude)
+		p, remainingEligible, err := s.selectProxy(ctx, decision, exclude)
 		if err != nil {
 			if lastErr != nil && (errors.Is(err, pool.ErrNoAvailableProxies) || errors.Is(err, pool.ErrNoLowLatencyProxies)) {
 				break
@@ -144,8 +144,14 @@ func (s *ProxyServer) forwardViaPool(ctx context.Context, clientConn net.Conn, r
 			}
 			return err
 		}
+		remainingAttempts := attempts - i
+		if remainingEligible > 0 && remainingEligible < remainingAttempts {
+			attempts = i + remainingEligible
+		}
 		exclude[p.ID] = struct{}{}
-		s.markProxyUsed(ctx, p.ID)
+		if err := s.markProxyUsed(ctx, p.ID); err != nil {
+			s.logPoolUpdateErr("mark used", err)
+		}
 
 		start := time.Now()
 		var upConn net.Conn
@@ -171,10 +177,14 @@ func (s *ProxyServer) forwardViaPool(ctx context.Context, clientConn net.Conn, r
 		now := time.Now()
 		if err != nil {
 			lastErr = err
-			s.recordProxyFailure(ctx, p.ID, latency, now)
+			if err := s.recordProxyFailure(ctx, p.ID, latency, now); err != nil {
+				s.logPoolUpdateErr("record failure", err)
+			}
 			continue
 		}
-		s.recordProxySuccess(ctx, p.ID, latency, now)
+		if err := s.recordProxySuccess(ctx, p.ID, latency, now); err != nil {
+			s.logPoolUpdateErr("record success", err)
+		}
 		return nil
 	}
 	if lastErr == nil {
@@ -247,12 +257,12 @@ func forwardViaRawConn(upConn net.Conn, clientConn net.Conn, req *http.Request, 
 	return resp.Write(clientConn)
 }
 
-func (s *ProxyServer) selectProxy(ctx context.Context, decision Decision, exclude map[int64]struct{}) (db.Proxy, error) {
+func (s *ProxyServer) selectProxy(ctx context.Context, decision Decision, exclude map[int64]struct{}) (db.Proxy, int, error) {
 	opt := pool.SelectOptions{
 		ProxyType: decision.ProxyType,
 		Strategy:  decision.Strategy,
 	}
-	return s.Pool.SelectExcluding(ctx, opt, exclude)
+	return s.Pool.SelectExcludingEx(ctx, opt, exclude)
 }
 
 func cloneRequestForWrite(req *http.Request) *http.Request {
